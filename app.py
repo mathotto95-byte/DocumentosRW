@@ -243,7 +243,7 @@ def classificar_documento(valor) -> str | None:
         return "CR IBAMA"
     if "CRLV" in texto:
         return "CRLV"
-    if re.search(r"(^|\W)AETS?($|\W)", texto):
+    if "AUTORIZACAO ESPECIAL DE TRANSITO" in texto or re.search(r"(^|\W)AETS?($|\W)", texto):
         return "AETs"
     if "IBAMA" in texto:
         return "IBAMA"

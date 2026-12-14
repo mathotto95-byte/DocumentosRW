@@ -8,6 +8,11 @@ import pandas as pd
 import app
 
 
+def test_classifica_aet_por_nome_completo():
+    assert app.classificar_documento("Autorização Especial de Trânsito") == "AETs"
+    assert app.classificar_documento("AET") == "AETs"
+
+
 def test_aets_respeitam_janela_tv():
     documentos = pd.DataFrame([
         {"documento": tipo, "vencimento": vencimento, "placa": placa, "composicao": ""}

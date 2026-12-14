@@ -43,6 +43,7 @@ CONTROLE_TV_COUPA_URL = "https://controle-integrado.streamlit.app/?tv=documentos
 MANUTENCAO_COLUNAS = ["Placa", "Manutenção Programada", "Previsão Saída"]
 PNEUS_COLUNAS = ["NOME DA RECAPADORA", "SERVIÇO"]
 GITHUB_BACKUP_PATH = "backups/documentosrw_latest.json"
+GITHUB_BACKUP_INTERVAL = timedelta(hours=6)
 
 TIPOS_DOCUMENTO = [
     "CIV",
@@ -767,11 +768,8 @@ def ultimo_backup_manutencoes_github_sucesso() -> datetime | None:
 
 def backup_manutencoes_github_devido() -> bool:
     agora = agora_local()
-    horario = agora.replace(hour=22, minute=0, second=0, microsecond=0)
-    if agora < horario:
-        horario -= timedelta(days=1)
     ultimo = ultimo_backup_manutencoes_github_sucesso()
-    return ultimo is None or ultimo.astimezone(agora.tzinfo) < horario
+    return ultimo is None or agora - ultimo.astimezone(agora.tzinfo) >= GITHUB_BACKUP_INTERVAL
 
 
 def fazer_backup_manutencoes_github(motivo: str = "diario_22h", config=None) -> dict[str, Any]:

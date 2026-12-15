@@ -1027,6 +1027,14 @@ def inicializar_banco() -> None:
                 atualizado_em TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS licencas_conferencia (
+                placa TEXT PRIMARY KEY,
+                licenca TEXT NOT NULL,
+                vencimento TEXT NOT NULL,
+                importado_em TEXT NOT NULL,
+                importado_por TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS manutencoes_github_backups (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 data_hora TEXT NOT NULL,
@@ -1533,6 +1541,73 @@ def carregar_documentos() -> pd.DataFrame:
         df = consolidar_documentos_mais_atualizados(df)
         df["vencimento"] = pd.to_datetime(df["vencimento"], errors="coerce")
     return df
+
+
+def ler_relatorio_licencas(arquivo) -> pd.DataFrame:
+    arquivo.seek(0)
+    bruto = pd.read_csv(arquivo, sep=None, engine="python", dtype=object)
+    bruto.columns = [normalizar_texto(coluna) for coluna in bruto.columns]
+    obrigatorias = {"LIC.", "VENC.", "CAVALO", "DIANTEIRA", "DOLLY", "TRASEIRA"}
+    if not obrigatorias.issubset(set(bruto.columns)):
+        raise ValueError(
+            "O relatório de licenças deve conter as colunas Lic., Venc., "
+            "Cavalo, Dianteira, Dolly e Traseira."
+        )
+    registros = []
+    for _, linha in bruto.iterrows():
+        licenca = normalizar_texto(linha.get("LIC."))
+        vencimento = data_iso(linha.get("VENC."))
+        if not licenca or not vencimento:
+            continue
+        for coluna in ("CAVALO", "DIANTEIRA", "DOLLY", "TRASEIRA"):
+            placa = limpar_placa(linha.get(coluna))
+            if placa:
+                registros.append({"placa": placa, "licenca": licenca, "vencimento": vencimento})
+    if not registros:
+        raise ValueError("Nenhuma licença válida foi encontrada no relatório.")
+    return pd.DataFrame(registros).drop_duplicates("placa", keep="last")
+
+
+def salvar_relatorio_licencas(df: pd.DataFrame, usuario: str) -> int:
+    momento = agora_local().isoformat(timespec="seconds")
+    with conectar() as conn:
+        conn.executemany(
+            """
+            INSERT INTO licencas_conferencia (placa, licenca, vencimento, importado_em, importado_por)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(placa) DO UPDATE SET
+                licenca = excluded.licenca,
+                vencimento = excluded.vencimento,
+                importado_em = excluded.importado_em,
+                importado_por = excluded.importado_por
+            """,
+            [
+                (row.placa, row.licenca, row.vencimento, momento, usuario.strip())
+                for row in df.itertuples(index=False)
+            ],
+        )
+    return len(df)
+
+
+def carregar_licencas_conferencia() -> pd.DataFrame:
+    return consultar_sql(
+        "SELECT placa, licenca, vencimento FROM licencas_conferencia"
+    )
+
+
+def conferir_aet_licenca(linha: pd.Series, licencas: pd.DataFrame) -> tuple[str, str]:
+    if licencas.empty:
+        return "SEM CONFERÊNCIA", ""
+    placa = limpar_placa(linha.get("placa"))
+    encontrado = licencas[licencas["placa"] == placa]
+    if encontrado.empty:
+        return "NÃO ATUALIZADO", placa
+    registro = encontrado.iloc[0]
+    tipo = str(linha.get("documento") or "").upper()
+    uf = tipo.removeprefix("AET-") if tipo.startswith("AET-") else ""
+    licenca_ok = not uf or str(registro["licenca"]).upper() == uf
+    validade_ok = pd.Timestamp(registro["vencimento"]) >= pd.Timestamp(linha["vencimento"])
+    return ("ATUALIZADO" if licenca_ok and validade_ok else "NÃO ATUALIZADO"), placa
 
 
 def ultima_atualizacao_banco_documentos() -> str:
@@ -2324,14 +2399,21 @@ def resumir_afericoes(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def resumir_ibama_aets(df: pd.DataFrame) -> pd.DataFrame:
-    colunas = ["Documento/Laudo", "Data de vencimento"]
+def resumir_ibama_aets(df: pd.DataFrame, licencas: pd.DataFrame | None = None) -> pd.DataFrame:
+    colunas = ["Documento/Laudo", "Placa", "Data de vencimento", "Conferência"]
     if df.empty:
         return pd.DataFrame(columns=colunas)
     temporario = df.sort_values(["documento", "vencimento"]).copy()
     temporario["Data de vencimento"] = temporario["vencimento"].dt.strftime("%d/%m/%Y")
+    if licencas is None:
+        licencas = pd.DataFrame()
+    conferencias = temporario.apply(
+        lambda linha: conferir_aet_licenca(linha, licencas), axis=1
+    )
+    temporario["Conferência"] = [item[0] for item in conferencias]
+    temporario["Placa"] = [item[1] for item in conferencias]
     return (
-        temporario[["documento", "Data de vencimento"]]
+        temporario[["documento", "Placa", "Data de vencimento", "Conferência"]]
         .drop_duplicates()
         .rename(columns={"documento": "Documento/Laudo"})
         .reset_index(drop=True)
@@ -3320,7 +3402,7 @@ def main() -> None:
                 "Nenhuma base de composições encontrada. Importe a base inicial para "
                 "iniciar o sistema."
             )
-        col_usuario, col_base, col_documentos = st.columns([0.7, 1.15, 1.15])
+        col_usuario, col_base, col_documentos, col_licencas = st.columns([0.7, 1.05, 1.05, 1.05])
         with col_usuario:
             usuario = st.text_input(
                 "Usuário responsável *", placeholder="Nome do usuário"
@@ -3336,6 +3418,12 @@ def main() -> None:
                 "Laudos/documentos (opcional)",
                 type=["xlsx", "xls"],
                 key="documentos",
+            )
+        with col_licencas:
+            arquivo_licencas = st.file_uploader(
+                "Relatório de licenças (opcional)",
+                type=["csv"],
+                key="licencas_conferencia",
             )
 
         aba_base = aba_documentos = None
@@ -3360,8 +3448,8 @@ def main() -> None:
         if st.button("Importar e atualizar banco", key="executar_importacao"):
             if not usuario.strip():
                 st.error("Informe o usuário responsável pela importação.")
-            elif not arquivo_base and not arquivo_documentos:
-                st.error("Envie uma nova base de composições ou os Laudos/Documentos.")
+            elif not arquivo_base and not arquivo_documentos and not arquivo_licencas:
+                st.error("Envie uma nova base, os Laudos/Documentos ou o relatório de licenças.")
             elif not arquivo_base and metadata_base is None:
                 st.error(
                     "Nenhuma base de composições encontrada. Importe a base inicial para "
@@ -3384,6 +3472,9 @@ def main() -> None:
                             )
                             if not registros:
                                 raise ValueError("Nenhum documento válido foi encontrado.")
+                        licencas_importadas = None
+                        if arquivo_licencas:
+                            licencas_importadas = ler_relatorio_licencas(arquivo_licencas)
                         elif nova_base:
                             _, registros = extrair_composicoes_e_fallbacks(df_base_usada)
 
@@ -3406,6 +3497,9 @@ def main() -> None:
                                 nome_base,
                                 arquivo_documentos.name if arquivo_documentos else "",
                             )
+                        total_licencas = 0
+                        if licencas_importadas is not None:
+                            total_licencas = salvar_relatorio_licencas(licencas_importadas, usuario)
                         exportacao_web = exportar_vencimentos_proximos_json()
 
                     mensagens = []
@@ -3420,6 +3514,8 @@ def main() -> None:
                             f"{resultado['atualizados']} atualizados e "
                             f"{resultado['ignorados']} ignorados"
                         )
+                    if total_licencas:
+                        mensagens.append(f"licenças conferidas: {total_licencas} placas")
                     st.success(" · ".join(mensagens) + ".")
                     mensagens.append(
                         f"JSON Web atualizado ({len(exportacao_web['registros'])} registro(s))"
@@ -3706,8 +3802,9 @@ def main() -> None:
         if dados.empty:
             st.info("Nenhum documento deste grupo foi encontrado.")
         else:
+            licencas = carregar_licencas_conferencia()
             st.dataframe(
-                estilizar_tabela(resumir_ibama_aets(dados)),
+                estilizar_tabela(resumir_ibama_aets(dados, licencas)),
                 use_container_width=True,
                 hide_index=True,
                 height=280,

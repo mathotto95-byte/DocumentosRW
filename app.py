@@ -1610,6 +1610,21 @@ def conferir_aet_licenca(linha: pd.Series, licencas: pd.DataFrame) -> tuple[str,
     return ("ATUALIZADO" if licenca_ok and validade_ok else "NÃO ATUALIZADO"), placa
 
 
+def adicionar_conferencia(df: pd.DataFrame, licencas: pd.DataFrame) -> pd.DataFrame:
+    resultado = df.copy()
+    if resultado.empty:
+        resultado["Conferência"] = pd.Series(dtype=str)
+        return resultado
+    valores = resultado.apply(
+        lambda linha: conferir_aet_licenca(linha, licencas)
+        if eh_aet(linha.get("documento"))
+        else ("SEM CONFERÊNCIA", ""),
+        axis=1,
+    )
+    resultado["Conferência"] = [item[0] for item in valores]
+    return resultado
+
+
 def ultima_atualizacao_banco_documentos() -> str:
     df = consultar_sql(
         """
@@ -2316,6 +2331,7 @@ def aplicar_filtros(
     data_inicio: date | None,
     data_fim: date | None,
     documentos: list[str],
+    conferencia: str,
     filtro_card: str,
 ) -> pd.DataFrame:
     if df.empty:
@@ -2335,6 +2351,8 @@ def aplicar_filtros(
         resultado = resultado[resultado["vencimento"].le(pd.Timestamp(data_fim))]
     if documentos:
         resultado = resultado[resultado["documento"].isin(documentos)]
+    if conferencia != "Todos":
+        resultado = resultado[resultado["Conferência"] == conferencia]
 
     filtros_card = {
         "VENCIDOS": ["VENCIDO"],
@@ -2407,11 +2425,9 @@ def resumir_ibama_aets(df: pd.DataFrame, licencas: pd.DataFrame | None = None) -
     temporario["Data de vencimento"] = temporario["vencimento"].dt.strftime("%d/%m/%Y")
     if licencas is None:
         licencas = pd.DataFrame()
-    conferencias = temporario.apply(
-        lambda linha: conferir_aet_licenca(linha, licencas), axis=1
-    )
+    conferencias = temporario.apply(lambda linha: conferir_aet_licenca(linha, licencas), axis=1)
     temporario["Conferência"] = [item[0] for item in conferencias]
-    temporario["Placa"] = [item[1] for item in conferencias]
+    temporario["Placa"] = temporario["placa"]
     return (
         temporario[["documento", "Placa", "Data de vencimento", "Conferência"]]
         .drop_duplicates()
@@ -3682,7 +3698,7 @@ def main() -> None:
     mostrar_painel_vencimentos_proximos(documentos_banco)
 
     st.markdown('<div class="faixa">Filtros principais</div>', unsafe_allow_html=True)
-    f1, f2, f3, f4, f5 = st.columns([1.25, 0.85, 0.85, 1.45, 0.65])
+    f1, f2, f3, f4, f5, f6 = st.columns([1.15, 0.8, 0.8, 1.25, 1.15, 0.65])
     with f1:
         filtro_placa = st.text_input("Placa ou composição")
     with f2:
@@ -3694,12 +3710,20 @@ def main() -> None:
             "Documento/Laudo", TIPOS_DOCUMENTO, placeholder="Todos"
         )
     with f5:
+        filtro_conferencia = st.selectbox(
+            "Conferência",
+            ["Todos", "ATUALIZADO", "NÃO ATUALIZADO", "SEM CONFERÊNCIA"],
+        )
+    with f6:
         data_referencia = st.date_input(
             "Referência", value=date.today(), format="DD/MM/YYYY"
         )
 
     documentos_status = enriquecer_status(documentos_banco, data_referencia)
     documentos_status = consolidar_documentos_mais_atualizados(documentos_status)
+    documentos_status = adicionar_conferencia(
+        documentos_status, carregar_licencas_conferencia()
+    )
     auditoria = carregar_historico_atualizacoes()
     if "filtro_card" not in st.session_state:
         st.session_state.filtro_card = "TODOS"
@@ -3710,6 +3734,7 @@ def main() -> None:
         filtro_inicio,
         filtro_fim,
         filtro_documentos,
+        filtro_conferencia,
         "TODOS",
     )
     contagens = {
@@ -3746,6 +3771,7 @@ def main() -> None:
         None,
         None,
         [],
+        filtro_conferencia,
         st.session_state.filtro_card,
     )
     st.caption(

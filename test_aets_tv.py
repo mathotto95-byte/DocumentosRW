@@ -11,6 +11,8 @@ import app
 def test_classifica_aet_por_nome_completo():
     assert app.classificar_documento("Autorização Especial de Trânsito") == "AETs"
     assert app.classificar_documento("AET") == "AETs"
+    assert app.classificar_documento("AET-SP") == "AET-SP"
+    assert app.classificar_documento("AET-MS") == "AET-MS"
 
 
 def test_aets_respeitam_janela_tv():

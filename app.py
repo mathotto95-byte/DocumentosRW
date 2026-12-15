@@ -54,6 +54,10 @@ TIPOS_DOCUMENTO = [
     "IBAMA",
     "CR IBAMA",
     "AETs",
+    "AET-SP",
+    "AET-MS",
+    "AET-PR",
+    "AET-DNIT",
     "CRLV",
 ]
 
@@ -75,10 +79,20 @@ DOCUMENTOS_VENCIMENTOS_PROXIMOS = {
     "CIPP",
     "CRLV",
     "AETs",
+    "AET-SP",
+    "AET-MS",
+    "AET-PR",
+    "AET-DNIT",
     "CRONOTACÓGRAFO",
     "AFERIÇÃO",
     "AGENDAMENTO AFERIÇÃO",
 }
+
+AET_DOCUMENTOS = {"AETs", "AET-SP", "AET-MS", "AET-PR", "AET-DNIT"}
+
+
+def eh_aet(documento: str | None) -> bool:
+    return str(documento or "").upper().startswith("AET")
 
 
 # =========================================================
@@ -245,6 +259,9 @@ def classificar_documento(valor) -> str | None:
     if "CRLV" in texto:
         return "CRLV"
     if "AUTORIZACAO ESPECIAL DE TRANSITO" in texto or re.search(r"(^|\W)AETS?($|\W)", texto):
+        estado = re.search(r"\bAET[- /]?(SP|MS|PR|DNIT)\b", texto)
+        if estado:
+            return f"AET-{estado.group(1)}"
         return "AETs"
     if "IBAMA" in texto:
         return "IBAMA"
@@ -1975,7 +1992,7 @@ def extrair_composicoes_e_fallbacks(df_base: pd.DataFrame) -> tuple[dict, list[d
         for coluna in df_base.columns:
             documento = nome_coluna_para_documento(coluna)
             if documento not in {
-                "IBAMA", "CR IBAMA", "CRLV", "AETs", "AGENDAMENTO AFERIÇÃO"
+                "IBAMA", "CR IBAMA", "CRLV", *AET_DOCUMENTOS, "AGENDAMENTO AFERIÇÃO"
             }:
                 continue
             nome = normalizar_texto(coluna)
@@ -1986,7 +2003,7 @@ def extrair_composicoes_e_fallbacks(df_base: pd.DataFrame) -> tuple[dict, list[d
                 destinos = [(carreta_1, "Carreta 1")]
             elif "CARRETA 2" in nome:
                 destinos = [(carreta_2, "Carreta 2")]
-            elif documento in {"IBAMA", "CR IBAMA", "AETs"}:
+            elif documento in {"IBAMA", "CR IBAMA"} or eh_aet(documento):
                 destinos = [(cavalo, "Composição")]
             for placa, equipamento in destinos:
                 vencimento_iso = data_iso(row.get(coluna))
@@ -3682,7 +3699,8 @@ def main() -> None:
         mostrar_ultimos_atualizados(auditoria, dados)
     with st.expander("IBAMA · CR IBAMA · AETs", expanded=False):
         dados = filtrados[
-            filtrados["documento"].isin(["IBAMA", "CR IBAMA", "AETs"])
+            filtrados["documento"].isin(["IBAMA", "CR IBAMA"]) |
+            filtrados["documento"].isin(AET_DOCUMENTOS)
         ]
         st.subheader("IBAMA / CR IBAMA / AETs")
         if dados.empty:
